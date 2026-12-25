@@ -2,7 +2,7 @@
 #![cfg(target_os = "macos")]
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -57,38 +57,42 @@ fn a_driver_that_hangs_when_it_unloads_still_gives_its_answer() {
 
 #[test]
 fn a_driver_that_hangs_stops_when_the_app_closes() {
+    close_app("\"$0\" worker \"$1\" $$ <\"$2\" & sleep 1");
+}
+
+#[test]
+fn a_driver_that_starts_after_the_app_closes_stops() {
+    close_app("(sleep 1; exec \"$0\" worker \"$1\" $$ <\"$2\") &");
+}
+
+/// The shell is the app. `script` starts the worker with a driver that hangs, then the app closes.
+fn close_app(script: &str) {
     let folder = tempfile::tempdir().unwrap();
     let code = "#include <unistd.h>
         unsigned long C_GetFunctionList(void *list) { for (;;) pause(); }";
     let driver = driver(folder.path(), code);
     let request = folder.path().join("request.json");
     std::fs::write(&request, r#"{"op":"list"}"#).unwrap();
-    // The shell is the app. It closes when the worker is in the driver.
     let app = Command::new("sh")
-        .args([
-            "-c",
-            "\"$0\" worker \"$1\" <\"$2\" & sleep 1",
-            env!("CARGO_BIN_EXE_dsc-signer"),
-        ])
+        .args(["-c", script, env!("CARGO_BIN_EXE_dsc-signer")])
         .args([&driver, &request])
+        // A worker that stays open must not keep the output of the test open.
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .unwrap();
     assert!(app.success());
-    let is_open = || {
-        let search = Command::new("pgrep")
-            .arg("-f")
-            .arg(&driver)
-            .output()
-            .unwrap();
+    let find = |tool: &str| {
+        let search = Command::new(tool).arg("-f").arg(&driver).output().unwrap();
         search.status.success()
     };
-    assert!(is_open(), "the worker did not reach the driver");
+    assert!(find("pgrep"), "the worker did not start");
     let start = Instant::now();
-    while is_open() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the worker is still open"
-        );
+    while find("pgrep") {
+        if start.elapsed() > Duration::from_secs(10) {
+            find("pkill");
+            panic!("the worker is still open");
+        }
         sleep(Duration::from_millis(100));
     }
 }

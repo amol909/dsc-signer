@@ -24,9 +24,12 @@ const SHA256_DIGEST_INFO: [u8; 19] = [
 ];
 
 /// Reads one request from stdin, does it, writes one answer line to stdout and stops the process.
-pub fn run(driver: &Path) -> anyhow::Result<()> {
+/// `app` is the number of the process that waits for the answer.
+pub fn run(driver: &Path, app: u32) -> anyhow::Result<()> {
     #[cfg(unix)]
-    stop_with_parent();
+    stop_with(app);
+    #[cfg(not(unix))]
+    let _ = app;
     let mut input = Zeroizing::new(Vec::new());
     std::io::stdin().read_to_end(&mut input)?;
     let request: Request = serde_json::from_slice(&input)?;
@@ -51,11 +54,11 @@ fn stop() -> ! {
 
 /// The app stops a driver that hangs, but it cannot do that after the user closes the app.
 #[cfg(unix)]
-fn stop_with_parent() {
+fn stop_with(app: u32) {
     use std::os::unix::process::parent_id;
-    let parent = parent_id();
     std::thread::spawn(move || {
-        while parent_id() == parent {
+        // The app sends its own number, because it can close before this line.
+        while parent_id() == app {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         stop()

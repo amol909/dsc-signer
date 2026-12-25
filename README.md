@@ -14,6 +14,8 @@ swift scripts/make_icon.swift    # Draws the app icon again, only after a design
 
 Open or drop a PDF, click a marked field and enter the PIN in the popover beside it. The sidebar shows the connected tokens and all signature fields, so a field with no visible box can also be signed there. The app saves `name-signed.pdf` next to the source file and shows it. The next person can then connect a token and sign immediately. If the PDF has no field, drag on the page to draw a box.
 
+If the app cannot save next to the source file, for example in a read-only folder, it keeps the signed PDF and asks for a different folder. The user does not sign again.
+
 ## Command-line tool
 
 ```bash

@@ -48,7 +48,7 @@ enum Command {
     /// Sign one field of a PDF and save a new file.
     Sign(SignArgs),
     #[command(hide = true)]
-    Worker { driver: PathBuf },
+    Worker { driver: PathBuf, app: u32 },
 }
 
 #[derive(Args)]
@@ -76,8 +76,8 @@ struct SignArgs {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Command::Worker { driver } = &cli.command {
-        return worker::run(driver);
+    if let Command::Worker { driver, app } = &cli.command {
+        return worker::run(driver, *app);
     }
     let drivers = if cli.driver.is_empty() {
         drivers::installed()

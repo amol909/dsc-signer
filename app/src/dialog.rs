@@ -2,17 +2,18 @@
 
 use dsc_signer::signer::Signer;
 use dsc_signer::token::types::PinState;
-use rune::{Color, Cursor, El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, FileDialogOptions, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit_core::{
     Button, ButtonVariant, Callout, ControlSize, Field, Kit, Placement, Popover, Spinner, TextInput,
 };
 
-use crate::state::{PIN_KEY, SignDialog, State, signer_id, validity};
+use crate::state::{PIN_KEY, SignDialog, State, Unsaved, signer_id, validity};
 use crate::theme::{self, avatar};
 
 pub const WIDTH: f32 = 340.0;
 /// More signers than this scroll.
 const MAX_LIST_HEIGHT: f32 = 232.0;
+const NOT_SAVED: &str = "Signed, but not saved";
 
 /// `anchor` is the key of the element that the popover points to.
 pub fn add(state: &State, anchor: Option<(String, Placement)>, kit: &Kit, layers: &mut Vec<El>) {
@@ -20,7 +21,7 @@ pub fn add(state: &State, anchor: Option<(String, Placement)>, kit: &Kit, layers
         return;
     };
     let mut parts = Vec::new();
-    Popover::new("sign")
+    let mut popover = Popover::new("sign")
         .open(true)
         .anchor_key(anchor)
         .placement(placement)
@@ -28,10 +29,15 @@ pub fn add(state: &State, anchor: Option<(String, Placement)>, kit: &Kit, layers
         .gutter(4.0)
         .width(WIDTH)
         .shadows(kit.elevation.floating.clone())
-        .title(title(state))
         .child(body(state, dialog, kit))
-        .on_close(close)
-        .build_overlay(kit, &mut parts);
+        .on_close(close);
+    // A title also adds an X button, but a signed PDF that is not saved needs a decision.
+    popover = if dialog.unsaved.is_some() {
+        popover.label(NOT_SAVED)
+    } else {
+        popover.title(title(state))
+    };
+    popover.build_overlay(kit, &mut parts);
     // The last part is the popover itself. As a modal it also blocks the page for screen
     // readers, which the kit's own layer behind the popover does not do.
     if let Some(popover) = parts.pop() {
@@ -40,7 +46,8 @@ pub fn add(state: &State, anchor: Option<(String, Placement)>, kit: &Kit, layers
 }
 
 fn close(state: &mut State) {
-    // The user cannot stop a signature that the token already makes.
+    // The user cannot stop a signature that the token already makes, and an accidental click
+    // must not remove a signed PDF that is not saved.
     if !state.is_signing() {
         state.close_dialog();
     }
@@ -55,6 +62,9 @@ fn title(state: &State) -> String {
 }
 
 fn body(state: &State, dialog: &SignDialog, kit: &Kit) -> El {
+    if let Some(unsaved) = &dialog.unsaved {
+        return save_again(unsaved, kit);
+    }
     let mut body = col().w_full().gap(12.0);
     let selected = state.selected_signer().map(signer_id);
     let usable = state.usable_signers().count();
@@ -131,6 +141,64 @@ fn body(state: &State, dialog: &SignDialog, kit: &Kit) -> El {
             .key(format!("pin-{}", selected.map_or(String::new(), |id| id.0))),
     )
     .child(sign_button(state, dialog, kit))
+}
+
+/// The signed PDF is in memory only, so the user selects a folder or removes it.
+fn save_again(unsaved: &Unsaved, kit: &Kit) -> El {
+    let is_saving = unsaved.is_saving();
+    let (label, variant) = if is_saving {
+        ("Saving…", ButtonVariant::Loading)
+    } else {
+        ("Choose a folder", ButtonVariant::Submit)
+    };
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            text(NOT_SAVED)
+                .font(kit.ty.ui_medium)
+                .color(kit.c.text_base),
+        )
+        .child(
+            Callout::danger()
+                .title(unsaved.error.clone())
+                .description("Save it in a different folder. You do not have to sign again.")
+                .role("alert")
+                .build(kit),
+        )
+        .child(
+            Button::new(label)
+                .variant(variant)
+                .control_size(ControlSize::Large)
+                .disabled(is_saving)
+                .on_press(|_: &mut State, tx: &mut Tx| {
+                    let options = FileDialogOptions {
+                        title: "Save the signed PDF in".into(),
+                        ..Default::default()
+                    };
+                    tx.open_folder(options, |state: &mut State, answer, _| match answer {
+                        Ok(Some(folder)) => state.save_in(folder),
+                        Ok(None) => {}
+                        Err(error) => {
+                            state.open_error =
+                                Some(format!("The app cannot show the folder list: {error}"));
+                        }
+                    });
+                })
+                .build(kit)
+                .key("save-folder")
+                .w_full(),
+        )
+        .child(
+            Button::new("Discard the signed copy")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Large)
+                .disabled(is_saving)
+                .on_press(|state: &mut State, _: &mut Tx| state.close_dialog())
+                .build(kit)
+                .key("discard")
+                .w_full(),
+        )
 }
 
 fn signer_choice(signer: &Signer, is_selected: bool, is_disabled: bool, kit: &Kit) -> El {

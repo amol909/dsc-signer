@@ -109,6 +109,7 @@ impl TokenClient {
         let mut child = Command::new(&self.worker_exe)
             .arg("worker")
             .arg(driver)
+            .arg(std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

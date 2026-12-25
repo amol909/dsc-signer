@@ -1,7 +1,8 @@
 //! What the window knows, and what each event changes.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -47,6 +48,11 @@ pub enum Message {
         picture: Option<Image>,
     },
     Signed(Result<Box<Document>, Failure>),
+    /// The signature is correct, but the app cannot save the file.
+    NotSaved {
+        document: Box<Document>,
+        error: String,
+    },
     NoticeEnd(u64),
 }
 
@@ -69,6 +75,20 @@ pub struct SignDialog {
     pub error: Option<String>,
     /// The token refused the PIN because one more wrong PIN locks it.
     pub final_try: bool,
+    pub unsaved: Option<Unsaved>,
+}
+
+/// A signed PDF that is only in memory. It stays there, so the user does not sign again.
+pub struct Unsaved {
+    pub error: String,
+    /// `None` while the app saves it.
+    document: Option<Box<Document>>,
+}
+
+impl Unsaved {
+    pub fn is_saving(&self) -> bool {
+        self.document.is_none()
+    }
 }
 
 pub struct Notice {
@@ -166,6 +186,16 @@ impl State {
                 picture,
             } => self.receive_picture(revision, page, picture),
             Message::Signed(result) => self.receive_signed(result, tx),
+            Message::NotSaved { document, error } => {
+                if let Some(dialog) = &mut self.dialog {
+                    dialog.signing = false;
+                    dialog.unsaved = Some(Unsaved {
+                        error: error.clone(),
+                        document: Some(document),
+                    });
+                    tx.announce(error, LiveRegion::Assertive);
+                }
+            }
             Message::NoticeEnd(id) => self.close_notice(id),
         }
     }
@@ -201,12 +231,12 @@ impl State {
         }
         let before = std::mem::replace(&mut self.signers, signers(&all));
         self.tell_token_changes(&before, tx);
+        if self.is_signing() {
+            return;
+        }
         let Some(dialog) = &mut self.dialog else {
             return;
         };
-        if dialog.signing {
-            return;
-        }
         // Forget a selected token that the user removed, so a different one can sign.
         let is_connected = |id: &SignerId| self.signers.iter().any(|one| signer_id(one) == *id);
         dialog.selected = dialog.selected.take().filter(is_connected);
@@ -383,8 +413,11 @@ impl State {
         }
     }
 
+    /// True until the signed file is saved. The dialog must stay open.
     pub fn is_signing(&self) -> bool {
-        self.dialog.as_ref().is_some_and(|dialog| dialog.signing)
+        self.dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.signing || dialog.unsaved.is_some())
     }
 
     pub fn start_signature(&mut self, target: Target, tx: &mut Tx) {
@@ -398,6 +431,7 @@ impl State {
             signing: false,
             error: None,
             final_try: false,
+            unsaved: None,
         });
         // The user can enter the PIN immediately when there is one signer.
         tx.focus(PIN_KEY, false);
@@ -515,13 +549,26 @@ impl State {
                     allow_final_try,
                 )
             };
-            let result = result.map_err(Failure::from).and_then(|signed| {
-                let path = output::save_next_to(&path, &signed.content)
-                    .map_err(|error| format!("The app cannot save the signed PDF: {error}"))?;
-                Ok(Box::new(Document::load(&path, signed.content)?))
+            let result = result
+                .map_err(Failure::from)
+                .and_then(|signed| Ok(Document::load(&path, signed.content)?));
+            send(match result {
+                Ok(document) => save(Box::new(document), path.parent().unwrap_or(Path::new("."))),
+                Err(failure) => Message::Signed(Err(failure)),
             });
-            send(Message::Signed(result));
         });
+    }
+
+    /// Saves the signed PDF in a folder that the user selected.
+    pub fn save_in(&mut self, folder: PathBuf) {
+        let Some(unsaved) = self.dialog.as_mut().and_then(|one| one.unsaved.as_mut()) else {
+            return;
+        };
+        let Some(document) = unsaved.document.take() else {
+            return;
+        };
+        let send = self.send.clone();
+        thread::spawn(move || send(save(document, &folder)));
     }
 
     fn receive_signed(&mut self, result: Result<Box<Document>, Failure>, tx: &mut Tx) {
@@ -590,6 +637,29 @@ impl State {
     fn new_id(&mut self) -> u64 {
         self.last_id += 1;
         self.last_id
+    }
+}
+
+fn save(mut document: Box<Document>, folder: &Path) -> Message {
+    match output::save_signed(&document.path, folder, &document.content) {
+        Ok(path) => {
+            document.path = path;
+            Message::Signed(Ok(document))
+        }
+        Err(error) => {
+            let folder = file_name(folder);
+            let error = match error.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                    format!("You do not have permission to save in \"{folder}\".")
+                }
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                    format!("There is no space to save in \"{folder}\".")
+                }
+                ErrorKind::NotFound => format!("The folder \"{folder}\" is not available."),
+                _ => format!("The app cannot save in \"{folder}\": {error}"),
+            };
+            Message::NotSaved { document, error }
+        }
     }
 }
 

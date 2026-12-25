@@ -16,7 +16,7 @@ use dsc_signer_app::state::{Message, State};
 use dsc_signer_app::tokens::TokenAccess;
 use dsc_signer_app::view::{page_width, view};
 use rune::tooling::headless::{HeadlessStepper, HeadlessStepperConfig};
-use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Pixels, Runtime};
+use rune::{App, AppSpec, Env, FileDialogKind, Key, KeyEvent, Mods, Pixels, Runtime};
 use tempfile::TempDir;
 
 const PIN: &str = "123456";
@@ -448,6 +448,83 @@ fn a_wrong_pin_shows_a_message_and_makes_no_file() {
     assert_eq!(desk.signed_fields("two-fields-signed.pdf").len(), 1);
 }
 
+/// Signs in a folder that refuses new files.
+fn sign_in_a_locked_folder(desk: &mut Desk) {
+    let folder = desk.folder.path().join("Locked");
+    std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("two-fields.pdf");
+    std::fs::copy(project("tests/fixtures/two-fields.pdf"), &source).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    desk.window.update(|state, _| state.open(source));
+    desk.wait_until("open", |state| !state.is_opening);
+    desk.click("field-0");
+    desk.enter(PIN);
+    desk.sign_and_wait();
+}
+
+#[test]
+fn a_signed_pdf_stays_until_the_user_saves_it() {
+    let mut desk = Desk::new();
+    desk.connect("asha");
+    sign_in_a_locked_folder(&mut desk);
+    let locked = desk.folder.path().join("Locked");
+    desk.assert_shows("Signed, but not saved");
+    desk.assert_shows("You do not have permission to save in \"Locked\"");
+    assert_eq!(std::fs::read_dir(&locked).unwrap().count(), 1);
+
+    // Nothing removes the signed PDF by accident.
+    desk.assert_hides("Close");
+    desk.key(Key::Escape);
+    desk.window.pointer_down(5.0, SIZE.1 - 5.0);
+    desk.window.pointer_up(5.0, SIZE.1 - 5.0);
+    desk.remove("asha");
+    desk.window
+        .update(|state, _| state.open(locked.join("other.pdf")));
+    desk.settle();
+    desk.assert_shows("Signed, but not saved");
+
+    let is_done = |state: &State| {
+        let unsaved = state.dialog.as_ref().and_then(|one| one.unsaved.as_ref());
+        unsaved.is_none_or(|unsaved| !unsaved.is_saving())
+    };
+    // The user cancels the first time.
+    desk.click("save-folder");
+    desk.window.resolve_file_dialog(None).unwrap();
+    desk.settle();
+    desk.assert_shows("Signed, but not saved");
+
+    let missing = desk.folder.path().join("Missing");
+    desk.click("save-folder");
+    desk.window.resolve_file_dialog(Some(missing)).unwrap();
+    desk.window.frame(0.0);
+    desk.wait_until("save", is_done);
+    desk.assert_shows("The folder \"Missing\" is not available");
+
+    // The token is not connected now, so this proves that the app does not sign again.
+    let folder = desk.folder.path().to_owned();
+    desk.click("save-folder");
+    let (kind, _) = desk.window.file_dialog().unwrap();
+    assert_eq!(kind, FileDialogKind::Folder);
+    desk.window.resolve_file_dialog(Some(folder)).unwrap();
+    desk.window.frame(0.0);
+    desk.wait_until("save", is_done);
+    desk.assert_shows("Saved as two-fields-signed.pdf");
+    assert_eq!(desk.signed_fields("two-fields-signed.pdf"), ["Buyer"]);
+    let document = desk.window.state.document.as_ref().unwrap();
+    assert_eq!(document.path.parent().unwrap(), desk.folder.path());
+}
+
+#[test]
+fn the_user_can_discard_a_signed_pdf() {
+    let mut desk = Desk::new();
+    desk.connect("asha");
+    sign_in_a_locked_folder(&mut desk);
+    desk.click("discard");
+    assert!(desk.window.state.dialog.is_none());
+    let document = desk.window.state.document.as_ref().unwrap();
+    assert_eq!(document.empty_fields().count(), 2);
+}
+
 #[test]
 fn an_expired_certificate_cannot_sign() {
     let mut desk = Desk::new();
@@ -580,5 +657,7 @@ fn pictures() {
         desk.sign_and_wait();
         desk.wait_for_picture();
         desk.save_picture(&format!("{theme}-6-rotated.png"));
+        sign_in_a_locked_folder(&mut desk);
+        desk.save_picture(&format!("{theme}-7-not-saved.png"));
     }
 }

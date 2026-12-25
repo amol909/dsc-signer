@@ -16,7 +16,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The app starts itself again for each token request. See `dsc_signer::token::client`.
     if first.as_deref() == Some("worker".as_ref()) {
         let driver = args.next().ok_or("the worker needs a driver")?;
-        return Ok(worker::run(Path::new(&driver))?);
+        let app = args.next().ok_or("the worker needs the app process")?;
+        let app = app.to_string_lossy().parse()?;
+        return Ok(worker::run(Path::new(&driver), app)?);
     }
 
     let client = TokenClient::new(std::env::current_exe()?, token_drivers());
