@@ -1,0 +1,66 @@
+# dsc-signer
+
+Sign PDF files with an Indian DSC token. Connect the token, select the field, enter the PIN.
+
+The project has a desktop app (`app/`), a command-line tool and a shared library (`src/`).
+
+## Desktop app
+
+```bash
+scripts/make-macos-app.sh        # Makes "target/DSC Signer.app"
+cargo run -p dsc-signer-app      # Starts the app without a bundle
+swift scripts/make_icon.swift    # Draws the app icon again, only after a design change
+```
+
+Open or drop a PDF, click a marked field and enter the PIN in the popover beside it. The sidebar shows the connected tokens and all signature fields, so a field with no visible box can also be signed there. The app saves `name-signed.pdf` next to the source file and shows it. The next person can then connect a token and sign immediately. If the PDF has no field, drag on the page to draw a box.
+
+## Command-line tool
+
+```bash
+dsc-signer watch                 # Show tokens when you connect or remove them
+dsc-signer fields agreement.pdf  # Show the signature fields
+dsc-signer sign agreement.pdf --field Buyer
+dsc-signer sign agreement.pdf --new-box 1,72,100,252,160
+```
+
+`sign` never changes the source file. It saves a new file only after it checks the signature.
+
+## Design
+
+- **`token`**: Each driver call runs in a new process, with a time limit. There is no old state after a token change, and drivers cannot disturb each other. The PIN goes to the process through stdin.
+- **`pdf`**: Fills an existing field or adds a new one, always as an incremental update. It obeys certification and field locks.
+- **`signer`**: Finds the certificates that can sign.
+- **`signing`**: The full procedure. The app and the command-line tool use the same one.
+- **`app`**: The window, made with [Rune](https://github.com/anomalyco/rune). Background threads send each result as a `Message`, and `State::receive` is the only place that applies it. `hayro` draws the pages. `theme.rs` holds all colors, type and icons.
+
+Rune has no stable release, so `app/Cargo.toml` pins one commit. That commit needs the Rust version in `rust-toolchain.toml`.
+
+The app sends a PIN to a token one time for each signature. It never tries a PIN again by itself.
+
+## Test
+
+The tests use SoftHSM as simulated tokens. All test files stay in `.dev/`.
+
+```bash
+scripts/setup-test-tokens.sh          # One time
+cargo test --workspace
+cargo test -p dsc-signer-app -- --ignored  # Saves pictures of the window in .dev/pictures
+uv run scripts/check_signatures.py    # Checks the results with pyHanko
+```
+
+To use the app with simulated tokens, set two variables:
+
+```bash
+SOFTHSM2_CONF=<file> DSC_SIGNER_DRIVERS=.dev/test-tokens/driver cargo run -p dsc-signer-app
+```
+
+`<file>` contains `directories.tokendir = <folder>`. To connect a token, copy a folder from `.dev/test-tokens/tokens/<name>/` to that folder.
+
+## Limits
+
+- Signatures are PAdES B-B. They have no trusted timestamp and no revocation data.
+- Encrypted PDFs and fields with mandatory seed values are refused.
+- Known driver locations are only for macOS. Use `--driver` on other systems.
+- The app does not check if a certificate is revoked.
+- Not tested yet with a real token. With no token connected, the ePass2003 driver (`libcastle`) needs about 3 seconds to answer, so its connect message can be slow. This driver and `libcryptoida_pkcs11_f2` can hang when they unload, so the worker process sends its answer and stops without an unload.
+- The macOS app has only a local signature. Other Macs show a warning until a release has an Apple Developer ID.

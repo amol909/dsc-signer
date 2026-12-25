@@ -1,0 +1,51 @@
+[workspace]
+members = ["app"]
+
+[package]
+name = "dsc-signer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+cryptoki = "0.12"
+der = { version = "0.7", features = ["pem"] }
+lopdf = "0.39"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+# The release 0.1.4 does not keep the trailer /ID and cannot write xref streams.
+underskrift = { git = "https://github.com/kushaldas/underskrift", rev = "3a953ef41043c41c653b7194a155f4c226c4f370", default-features = false, features = ["verify", "ltv"] }
+wait-timeout = "0.2"
+x509-cert = "0.2"
+zeroize = { version = "1", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Page drawing is too slow without optimization.
+[profile.dev.package.hayro]
+opt-level = 3
+[profile.dev.package.hayro-interpret]
+opt-level = 3
+[profile.dev.package.hayro-syntax]
+opt-level = 3
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.vello_common]
+opt-level = 3
+
+[profile.release]
+strip = true

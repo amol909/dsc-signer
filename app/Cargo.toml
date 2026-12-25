@@ -1,0 +1,18 @@
+[package]
+name = "dsc-signer-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+dsc-signer = { path = ".." }
+hayro = "0.10"
+# "Open PDF" needs `native-file-dialog`, which is not a default feature.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["native-file-dialog"] }
+# Without the syntax highlighter, which this app does not use.
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

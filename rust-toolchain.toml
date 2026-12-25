@@ -1,0 +1,4 @@
+# Rune needs this version. Older versions cannot read its manifest.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
