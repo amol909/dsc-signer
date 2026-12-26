@@ -66,5 +66,14 @@ SOFTHSM2_CONF=<file> DSC_SIGNER_DRIVERS=.dev/test-tokens/driver cargo run -p dsc
 - Encrypted PDFs and fields with mandatory seed values are refused.
 - Known driver locations are only for macOS. Use `--driver` on other systems.
 - The app does not check if a certificate is revoked.
-- Not tested yet with a real token. With no token connected, the ePass2003 driver (`libcastle`) needs about 3 seconds to answer, so its connect message can be slow. This driver and `libcryptoida_pkcs11_f2` can hang when they unload, so the worker process sends its answer and stops without an unload.
+- Tested on macOS with a real DSC token. Other token models can behave differently. With no token connected, the ePass2003 driver (`libcastle`) needs about 3 seconds to answer, so its connect message can be slow. This driver and `libcryptoida_pkcs11_f2` can hang when they unload, so the worker process sends its answer and stops without an unload.
 - The macOS app has only a local signature. Other Macs show a warning until a release has an Apple Developer ID.
+- There is no build for Windows or Linux yet.
+
+## Security
+
+To report a security fault, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
