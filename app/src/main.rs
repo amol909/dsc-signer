@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     app.init(move || state)
         .color_scheme(ColorScheme::System)
+        .keymap(view::keymap())
         .titlebar(Titlebar::new(view::TOP_BAR_HEIGHT))
         // The token search starts one process for each driver, which delays the window.
         .on_ready(move |_| {

@@ -12,8 +12,11 @@ use hayro::kurbo::{Affine, Point, Rect};
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use rune::{Image, ImageCache};
 
-/// Pictures are sharp at the largest page width on a high-density screen.
-const PICTURE_WIDTH: f32 = 1800.0;
+/// The width of a picture in pixels. It is sharp at the largest page width that fits, on a
+/// high-density screen.
+pub const PICTURE_WIDTH: f32 = 1800.0;
+/// For a visible page that the user made larger. It needs four times the memory.
+pub const LARGE_PICTURE_WIDTH: f32 = 3600.0;
 const MAX_PICTURE_HEIGHT: f32 = 8000.0;
 
 pub struct Document {
@@ -34,6 +37,8 @@ pub struct Page {
     /// Changes PDF coordinates to page coordinates with the origin at the top left.
     to_page: Affine,
     pub picture: Option<Image>,
+    /// The width of the picture that the app has, or makes now.
+    pub picture_width: f32,
     pub status: PictureStatus,
 }
 
@@ -65,6 +70,7 @@ impl Document {
                     size: page.render_dimensions(),
                     to_page: page.initial_transform(true).to_kurbo(),
                     picture: None,
+                    picture_width: 0.0,
                     status: PictureStatus::Missing,
                 })
                 .collect();
@@ -102,9 +108,13 @@ impl Document {
     }
 
     /// A job that makes the picture of one page. It can run on a different thread.
-    pub fn picture_job(&self, page: usize) -> impl FnOnce() -> Option<Image> + Send + 'static {
+    pub fn picture_job(
+        &self,
+        page: usize,
+        width: f32,
+    ) -> impl FnOnce() -> Option<Image> + Send + 'static {
         let pdf = self.pdf.clone();
-        move || catch_unwind(AssertUnwindSafe(|| draw(&pdf, page))).ok()?
+        move || catch_unwind(AssertUnwindSafe(|| draw(&pdf, page, width))).ok()?
     }
 }
 
@@ -151,10 +161,10 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect {
     )
 }
 
-fn draw(pdf: &Pdf, page: usize) -> Option<Image> {
+fn draw(pdf: &Pdf, page: usize, picture_width: f32) -> Option<Image> {
     let page = pdf.pages().get(page)?;
     let (width, height) = page.render_dimensions();
-    let scale = (PICTURE_WIDTH / width).min(MAX_PICTURE_HEIGHT / height);
+    let scale = (picture_width / width).min(MAX_PICTURE_HEIGHT / height);
     let picture = hayro::render(
         page,
         &RenderCache::new(),

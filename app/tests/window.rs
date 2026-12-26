@@ -11,12 +11,13 @@ use dsc_signer::pdf::fields;
 use dsc_signer::pdf::sign::Target;
 use dsc_signer::token::client::TokenClient;
 use dsc_signer::token::types::TokenError;
-use dsc_signer_app::document::PictureStatus;
+use dsc_signer_app::document::{LARGE_PICTURE_WIDTH, PICTURE_WIDTH, PictureStatus};
 use dsc_signer_app::state::{Message, State};
 use dsc_signer_app::tokens::TokenAccess;
-use dsc_signer_app::view::{page_width, view};
+use dsc_signer_app::view::{keymap, page_width, view};
+use dsc_signer_app::viewer::PAGE_KEY;
 use rune::tooling::headless::{HeadlessStepper, HeadlessStepperConfig};
-use rune::{App, AppSpec, Env, FileDialogKind, Key, KeyEvent, Mods, Pixels, Runtime};
+use rune::{App, AppSpec, Env, FileDialogKind, Key, KeyEvent, MagnifyEvent, Mods, Pixels, Runtime};
 use tempfile::TempDir;
 
 const PIN: &str = "123456";
@@ -65,7 +66,8 @@ struct Desk {
 impl Desk {
     fn new() -> Self {
         Self::with_window(|state| {
-            let window = Runtime::new(state, view, SIZE, Env::new(false, 2.0));
+            let window =
+                Runtime::new(state, view, SIZE, Env::new(false, 2.0)).with_keymap(keymap());
             Window::Plain(Box::new(window))
         })
     }
@@ -203,11 +205,27 @@ impl Desk {
     }
 
     fn key(&mut self, key: Key) {
-        self.window.key(KeyEvent {
-            key,
-            mods: Mods::default(),
-        });
+        self.key_with(key, Mods::NONE);
+    }
+
+    fn key_with(&mut self, key: Key, mods: Mods) {
+        self.window.key(KeyEvent { key, mods });
         self.settle();
+    }
+
+    fn go_to_page(&mut self, number: &str) {
+        let mods = Mods {
+            alt: true,
+            ..Mods::CMD
+        };
+        self.key_with(Key::Text("g".into()), mods);
+        self.enter(number);
+        self.key(Key::Enter);
+    }
+
+    /// The page number that the header shows.
+    fn page_number(&self) -> &str {
+        &self.window.state.viewer.page_input.text
     }
 
     fn texts(&self) -> Vec<String> {
@@ -610,6 +628,181 @@ fn a_box_on_a_rotated_page_stays_in_its_place() {
     assert!((place[3] * scale - 80.0).abs() < 1.0, "{place:?}");
 }
 
+#[test]
+fn the_user_goes_to_a_page() {
+    let mut desk = Desk::new();
+    desk.open("twelve-pages.pdf");
+    desk.settle();
+    desk.assert_shows("of 12");
+    // The app starts at the first empty field.
+    assert_eq!(desk.page_number(), "12");
+    for (entered, page) in [
+        ("7", 7),
+        ("1", 1),
+        ("12", 12),
+        ("0", 1),
+        ("99", 12),
+        ("x", 12),
+    ] {
+        desk.go_to_page(entered);
+        assert_eq!(desk.page_number(), page.to_string(), "entered {entered}");
+        let [_, y, _, height] = desk.rect(&format!("page-{}", page - 1));
+        assert!(y < 200.0 && y + height > 200.0, "page {page} is at {y}");
+    }
+
+    // The number follows the scroll position.
+    desk.go_to_page("3");
+    let [_, y, _, _] = desk.rect("page-2");
+    assert!((54.0..80.0).contains(&y), "the page starts at {y}");
+    desk.window.wheel(700.0, 400.0, -1500.0);
+    desk.settle();
+    assert_ne!(desk.page_number(), "3");
+
+    // A click selects the old number, and a click outside brings it back.
+    desk.go_to_page("3");
+    desk.click(PAGE_KEY);
+    desk.enter("5");
+    assert_eq!(desk.page_number(), "5");
+    desk.window.pointer_down(260.0, 400.0);
+    desk.window.pointer_up(260.0, 400.0);
+    desk.settle();
+    assert_eq!(desk.page_number(), "3");
+    desk.click(PAGE_KEY);
+    desk.enter("5");
+    desk.key(Key::Escape);
+    assert_eq!(desk.page_number(), "3");
+}
+
+#[test]
+fn a_short_last_page_keeps_its_number() {
+    let mut desk = Desk::new();
+    desk.open("twelve-pages.pdf");
+    desk.settle();
+    for _ in 0..10 {
+        desk.key_with(Key::Text("-".into()), Mods::CMD);
+    }
+    desk.assert_shows("25%");
+    // Many pages are visible at the end, so page 11 cannot be at the top.
+    desk.go_to_page("11");
+    assert_eq!(desk.page_number(), "11");
+    desk.go_to_page("12");
+    assert_eq!(desk.page_number(), "12");
+}
+
+#[test]
+fn the_zoom_keeps_the_place_and_the_fields() {
+    let mut desk = Desk::new();
+    desk.open("twelve-pages.pdf");
+    desk.connect("asha");
+    desk.go_to_page("7");
+    let fit = desk.rect("page-6")[2];
+    assert!((fit - page_width(SIZE.0)).abs() < 1.0);
+    desk.assert_shows("145%");
+
+    desk.click("zoom-in");
+    desk.assert_shows("150%");
+    let [_, _, width, _] = desk.rect("page-6");
+    assert!((width - 595.0 * 1.5).abs() < 1.0, "{width}");
+    desk.key_with(Key::Text("=".into()), Mods::CMD);
+    desk.assert_shows("200%");
+    assert_eq!(desk.page_number(), "7");
+    desk.click("zoom-out");
+    desk.assert_shows("150%");
+    desk.key_with(Key::Text("0".into()), Mods::CMD);
+    assert!((desk.rect("page-6")[2] - fit).abs() < 1.0);
+
+    // The point below the pointer stays in its place, also for two events in one frame.
+    let point = (900.0, 500.0);
+    let on_page = |desk: &Desk| {
+        let [x, y, width, height] = desk.rect("page-6");
+        ((point.0 - x) / width, (point.1 - y) / height)
+    };
+    let before = on_page(&desk);
+    for _ in 0..2 {
+        let event = MagnifyEvent::new(0.3).at(point.0, point.1);
+        desk.window.magnify_event(event);
+    }
+    desk.settle();
+    assert!((desk.rect("page-6")[2] / fit - 1.69).abs() < 0.01);
+    let after = on_page(&desk);
+    assert!(
+        (before.0 - after.0).abs() < 0.002 && (before.1 - after.1).abs() < 0.002,
+        "{before:?} {after:?}"
+    );
+
+    for _ in 0..10 {
+        desk.click("zoom-in");
+    }
+    desk.assert_shows("300%");
+    // The field is far to the right at this size, but its row still shows it and it can sign.
+    desk.click("field-row-0");
+    let [x, y, width, height] = desk.rect("field-0");
+    assert!(x + width > 240.0 && x < SIZE.0 && y + height > 54.0 && y < SIZE.1);
+    let [left, top, popover_width, popover_height] = desk.rect("sign-content");
+    assert!(left >= 0.0 && left + popover_width <= SIZE.0);
+    assert!(top >= 0.0 && top + popover_height <= SIZE.1);
+    desk.enter(PIN);
+    desk.sign_and_wait();
+    assert_eq!(desk.signed_fields("twelve-pages-signed.pdf"), ["Buyer"]);
+    // The signed PDF opens at the same place and size. A new PDF starts again.
+    desk.assert_shows("300%");
+    assert_eq!(desk.page_number(), "12");
+    desk.open("two-fields.pdf");
+    desk.assert_shows("145%");
+}
+
+#[test]
+fn a_drawn_box_is_correct_after_a_zoom() {
+    let mut desk = Desk::new();
+    desk.open("no-form.pdf");
+    desk.connect("asha");
+    for _ in 0..2 {
+        desk.key_with(Key::Text("=".into()), Mods::CMD);
+    }
+    desk.assert_shows("200%");
+    let [x, y, _, _] = desk.rect("page-0");
+    desk.drag((300.0, 300.0), (560.0, 380.0));
+    desk.enter(PIN);
+    desk.sign_and_wait();
+    assert_eq!(desk.dialog_error(), None);
+    let document = desk.window.state.document.as_ref().unwrap();
+    let place = document.pages[0].from_pdf(document.fields[0].rect);
+    let expected = [(300.0 - x) / 2.0, (300.0 - y) / 2.0, 130.0, 40.0];
+    for (value, expected) in place.iter().zip(expected) {
+        assert!((value - expected).abs() < 1.0, "{place:?} {expected:?}");
+    }
+}
+
+#[test]
+fn a_large_page_gets_a_sharp_picture() {
+    let mut desk = Desk::new();
+    desk.open("twelve-pages.pdf");
+    desk.go_to_page("1");
+    desk.wait_for_picture();
+    let width = |state: &State, page: usize| {
+        let page = &state.document.as_ref().unwrap().pages[page];
+        (page.status == PictureStatus::Ready).then_some(page.picture_width)
+    };
+    assert_eq!(width(&desk.window.state, 0), Some(PICTURE_WIDTH));
+    for _ in 0..10 {
+        desk.key_with(Key::Text("=".into()), Mods::CMD);
+    }
+    // The old picture stays until the sharp one is ready.
+    let page = &desk.window.state.document.as_ref().unwrap().pages[0];
+    assert!(page.picture.is_some());
+    desk.go_to_page("1");
+    desk.wait_until("sharp picture", |state| {
+        width(state, 0) == Some(LARGE_PICTURE_WIDTH)
+    });
+    // A page that is only near keeps a small picture.
+    desk.wait_until("near picture", |state| {
+        width(state, 1) == Some(PICTURE_WIDTH)
+    });
+    desk.go_to_page("9");
+    let page = &desk.window.state.document.as_ref().unwrap().pages[0];
+    assert!(page.picture.is_none());
+}
+
 /// Saves pictures of the main steps in `.dev/pictures`, so a person can examine the design.
 #[test]
 #[ignore = "needs a graphics processor"]
@@ -631,6 +824,14 @@ fn pictures() {
         desk.connect("asha");
         desk.wait_for_picture();
         desk.save_picture(&format!("{theme}-2-fields.png"));
+        desk.click("zoom-in");
+        desk.click("zoom-in");
+        desk.wait_until("sharp picture", |state| {
+            let page = &state.document.as_ref().unwrap().pages[0];
+            page.picture_width == LARGE_PICTURE_WIDTH && page.status == PictureStatus::Ready
+        });
+        desk.save_picture(&format!("{theme}-2-zoom.png"));
+        desk.click("zoom-fit");
         desk.connect("ravi");
         desk.connect("old");
         desk.click("field-0");

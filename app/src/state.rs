@@ -17,9 +17,10 @@ use rune::edit::SecretInput;
 use rune::{Image, LiveRegion, Tx};
 use zeroize::Zeroizing;
 
-use crate::document::{Document, PictureStatus, file_name};
+use crate::document::{Document, LARGE_PICTURE_WIDTH, PICTURE_WIDTH, PictureStatus, file_name};
 use crate::tokens::TokenAccess;
 use crate::view;
+use crate::viewer::Viewer;
 
 /// The key of the PIN field.
 pub const PIN_KEY: &str = "pin";
@@ -131,6 +132,7 @@ pub struct State {
     tokens: BTreeMap<PathBuf, Vec<Token>>,
     pub signers: Vec<Signer>,
     pub document: Option<Document>,
+    pub viewer: Viewer,
     pub is_opening: bool,
     pub open_error: Option<String>,
     pub dialog: Option<SignDialog>,
@@ -154,6 +156,7 @@ impl State {
             tokens: BTreeMap::new(),
             signers: Vec::new(),
             document: None,
+            viewer: Viewer::default(),
             is_opening: false,
             open_error: None,
             dialog: None,
@@ -305,6 +308,7 @@ impl State {
                 document.id = self.new_id();
                 document.revision = self.new_id();
                 self.visible.clear();
+                self.viewer.reset();
                 // With no field at all, a new box is the only possible next step.
                 self.is_drawing = document.fields.is_empty();
                 self.drawn = None;
@@ -341,21 +345,39 @@ impl State {
 
     /// Makes the pictures near the visible pages and drops the others, because a long PDF
     /// does not fit in memory.
-    fn update_pictures(&mut self) {
-        let Some(document) = &mut self.document else {
-            return;
-        };
+    pub(crate) fn update_pictures(&mut self) {
         if self.visible.is_empty() {
             return;
         }
+        // Only a visible page gets a large picture, because a large one needs much memory.
+        let large: Vec<usize> = self
+            .visible
+            .iter()
+            .copied()
+            .filter(|index| self.needs_large_picture(*index))
+            .collect();
+        let Some(document) = &mut self.document else {
+            return;
+        };
         for index in 0..document.pages.len() {
             let near = index.saturating_sub(NEAR_PAGES)..=index + NEAR_PAGES;
             let is_near = self.visible.range(near).next().is_some();
+            let width = if large.contains(&index) {
+                LARGE_PICTURE_WIDTH
+            } else {
+                PICTURE_WIDTH
+            };
             let page = &mut document.pages[index];
+            let is_sharp = page.picture_width >= width;
             match (is_near, page.status) {
-                (true, PictureStatus::Missing) => {
+                // The old picture stays until the sharp one is ready.
+                (true, status)
+                    if status == PictureStatus::Missing
+                        || status == PictureStatus::Ready && !is_sharp =>
+                {
                     page.status = PictureStatus::Busy;
-                    let job = document.picture_job(index);
+                    page.picture_width = width;
+                    let job = document.picture_job(index, width);
                     let revision = document.revision;
                     let send = self.send.clone();
                     thread::spawn(move || {
@@ -373,6 +395,14 @@ impl State {
                 _ => {}
             }
         }
+    }
+
+    fn needs_large_picture(&self, index: usize) -> bool {
+        // Two pixels for each point, as on a high-density screen.
+        self.document
+            .as_ref()
+            .and_then(|document| self.zoomed_width(document.pages.get(index)?.size.0))
+            .is_some_and(|width| width * 2.0 > PICTURE_WIDTH)
     }
 
     fn receive_picture(&mut self, revision: u64, page: usize, picture: Option<Image>) {
@@ -396,6 +426,7 @@ impl State {
 
     /// Shows the field on its page. An empty field also opens the sign popover.
     pub fn select_field(&mut self, number: usize, tx: &mut Tx) {
+        self.forget_page_target();
         let Some(document) = &self.document else {
             return;
         };

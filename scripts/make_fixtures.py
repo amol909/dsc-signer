@@ -10,12 +10,12 @@ from pikepdf import Array, Dictionary, Name, String
 OUT = Path(__file__).parent.parent / "tests" / "fixtures"
 
 
-def document(fields, inline_form=False):
+def document(fields, inline_form=False, pages=2):
     pdf = pikepdf.new()
     font = pdf.make_indirect(
         Dictionary(Type=Name.Font, Subtype=Name.Type1, BaseFont=Name.Helvetica)
     )
-    for number in (1, 2):
+    for number in range(1, pages + 1):
         page = pdf.add_blank_page(page_size=(595, 842))
         page.Resources = Dictionary(Font=Dictionary(F1=font))
         page.Contents = pdf.make_stream(
@@ -50,6 +50,7 @@ compact = pikepdf.ObjectStreamMode.generate
 OUT.mkdir(parents=True, exist_ok=True)
 document(None).save(OUT / "no-form.pdf", object_stream_mode=plain)
 document([buyer, seller]).save(OUT / "two-fields.pdf", object_stream_mode=plain)
+document([("Buyer", 11, [320, 100, 500, 160], {})], pages=12).save(OUT / "twelve-pages.pdf", object_stream_mode=plain)
 document([buyer, seller], True).save(OUT / "two-fields-compact.pdf", object_stream_mode=compact)
 document([("Buyer", 0, [72, 100, 252, 160], {"Lock": Dictionary(Type=Name.SigFieldLock, Action=Name.All)}), seller]
 ).save(OUT / "lock-all.pdf", object_stream_mode=plain)

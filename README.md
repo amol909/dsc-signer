@@ -14,6 +14,8 @@ swift scripts/make_icon.swift    # Draws the app icon again, only after a design
 
 Open or drop a PDF, click a marked field and enter the PIN in the popover beside it. The sidebar shows the connected tokens and all signature fields, so a field with no visible box can also be signed there. The app saves `name-signed.pdf` next to the source file and shows it. The next person can then connect a token and sign immediately. If the PDF has no field, drag on the page to draw a box.
 
+To go to a page, enter its number in the header (⌥⌘G). To change the size of the pages, use the zoom buttons, ⌘+ and ⌘−, or a pinch. Click the percentage (⌘0) to fit the page to the window again.
+
 If the app cannot save next to the source file, for example in a read-only folder, it keeps the signed PDF and asks for a different folder. The user does not sign again.
 
 ## Command-line tool
@@ -33,7 +35,7 @@ dsc-signer sign agreement.pdf --new-box 1,72,100,252,160
 - **`pdf`**: Fills an existing field or adds a new one, always as an incremental update. It obeys certification and field locks.
 - **`signer`**: Finds the certificates that can sign.
 - **`signing`**: The full procedure. The app and the command-line tool use the same one.
-- **`app`**: The window, made with [Rune](https://github.com/anomalyco/rune). Background threads send each result as a `Message`, and `State::receive` is the only place that applies it. `hayro` draws the pages. `theme.rs` holds all colors, type and icons.
+- **`app`**: The window, made with [Rune](https://github.com/anomalyco/rune). Background threads send each result as a `Message`, and `State::receive` is the only place that applies it. `hayro` draws the pages. `viewer.rs` holds the zoom, the scroll position and the current page. `theme.rs` holds all colors, type and icons.
 
 Rune has no stable release, so `app/Cargo.toml` pins one commit. That commit needs the Rust version in `rust-toolchain.toml`.
 

@@ -5,16 +5,18 @@ use std::path::Path;
 use dsc_signer::pdf::fields::SignatureField;
 use dsc_signer::pdf::sign::Target;
 use rune::{
-    ChromeInsets, Color, Cursor, Cx, Drag, El, FileDialogOptions, Phase, ScrollSpec, Tx, col, el,
-    icon, row, text,
+    ChromeInsets, Color, Cursor, Cx, Drag, El, FileDialogOptions, Icon, Keymap, MagnifyEvent,
+    Phase, Tx, col, el, icon, row, text,
 };
 use rune_kit_core::{
-    Button, ButtonVariant, Callout, ControlSize, Kit, Placement, Spinner, Toast, ToastRegion, root,
+    Button, ButtonVariant, Callout, ControlSize, IconButton, IconButtonVariant, Kit, Placement,
+    Spinner, TextInput, Toast, ToastRegion, root,
 };
 
 use crate::dialog;
 use crate::document::{Document, Page, PictureStatus};
 use crate::state::{Notice, State};
+use crate::viewer::{MARGIN, PAGE_GAP, PAGE_KEY, content_width, fit_width};
 use crate::{sidebar, theme};
 
 /// The controls of the window are in the middle of this height, in line with the header.
@@ -22,9 +24,12 @@ pub const TOP_BAR_HEIGHT: f32 = 2.0 * GAP + HEADER_HEIGHT;
 const HEADER_HEIGHT: f32 = 46.0;
 /// The space around the panel.
 const GAP: f32 = 8.0;
+const ZOOM_IN: &str = "zoom-in";
+const ZOOM_OUT: &str = "zoom-out";
+const ZOOM_FIT: &str = "zoom-fit";
+const GO_TO_PAGE: &str = "go-to-page";
+const SELECT_PAGE_NUMBER: &str = "select-page-number";
 const DRAWN_KEY: &str = "drawn";
-const MARGIN: f32 = 28.0;
-const MAX_PAGE_WIDTH: f32 = 860.0;
 const PAGE_RADIUS: f32 = 4.0;
 /// A field must be large enough to click, also when its box in the PDF is very small.
 const MIN_FIELD_SIZE: (f32, f32) = (28.0, 20.0);
@@ -37,14 +42,35 @@ pub fn field_key(field: usize) -> String {
     format!("field-{field}")
 }
 
+/// The width of the area that shows the pages.
+fn pages_width(window_width: f32) -> f32 {
+    window_width - sidebar::WIDTH - GAP
+}
+
+/// The width of the widest page before the user changes the zoom.
 pub fn page_width(window_width: f32) -> f32 {
-    (window_width - sidebar::WIDTH - GAP - 2.0 * MARGIN).clamp(200.0, MAX_PAGE_WIDTH)
+    fit_width(pages_width(window_width))
+}
+
+/// The keys that other PDF apps also use.
+pub fn keymap() -> Keymap {
+    Keymap::new()
+        .bind("mod+=", ZOOM_IN)
+        .bind("mod+plus", ZOOM_IN)
+        .bind("mod+-", ZOOM_OUT)
+        .bind("mod+0", ZOOM_FIT)
+        .bind("mod+alt+g", GO_TO_PAGE)
 }
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let kit = theme::kit(cx.env().system_dark);
     let content = match &state.document {
-        Some(document) => pages(state, document, page_width(cx.window_size().0), &kit),
+        Some(document) => {
+            let scale = state
+                .viewer
+                .scale(document, pages_width(cx.window_size().0));
+            pages(state, document, scale, &kit)
+        }
         None => start(state, &kit),
     };
     let mut panel = col()
@@ -112,7 +138,28 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if state.dialog.is_none() {
         layers.push(notices(state, &kit));
     }
+    // With no focus, the keys start at this element.
     root(window, layers)
+        .on_action_id(ZOOM_IN, |state: &mut State, tx| {
+            state.zoom_step(true, tx);
+            true
+        })
+        .on_action_id(ZOOM_OUT, |state: &mut State, tx| {
+            state.zoom_step(false, tx);
+            true
+        })
+        .on_action_id(ZOOM_FIT, |state: &mut State, tx| {
+            state.zoom_to_fit(tx);
+            true
+        })
+        .on_action_id(SELECT_PAGE_NUMBER, |state: &mut State, _| {
+            state.viewer.select_page_number();
+            true
+        })
+        .on_action_id(GO_TO_PAGE, |_: &mut State, tx| {
+            tx.focus(PAGE_KEY, false);
+            true
+        })
 }
 
 /// The element that the sign popover points to, and the side that has room for the popover.
@@ -136,8 +183,10 @@ fn sign_anchor(state: &State, window_width: f32) -> Option<(String, Placement)> 
             (DRAWN_KEY.into(), drawn.page, place)
         }
     };
-    let scale = page_width(window_width) / document.width();
-    let middle = (sidebar::WIDTH + window_width - GAP) / 2.0;
+    let area = pages_width(window_width);
+    let scale = state.viewer.scale(document, area);
+    let middle =
+        sidebar::WIDTH - state.viewer.offset()[0] + content_width(document, scale, area) / 2.0;
     let left = middle + (left - document.pages[index].size.0 / 2.0) * scale;
     let right = left + (width * scale).max(MIN_FIELD_SIZE.0);
     let room = dialog::WIDTH + 24.0;
@@ -190,6 +239,9 @@ fn header(state: &State, insets: ChromeInsets, kit: &Kit) -> El {
                 .shrink_by(4.0)
                 .grow(1.0),
         );
+    bar = bar
+        .child(page_controls(state, document, kit))
+        .child(zoom_controls(state, document, kit));
     // With no field at all there is nothing to go back to.
     if state.is_drawing && !document.fields.is_empty() {
         bar = bar.child(
@@ -209,6 +261,70 @@ fn header(state: &State, insets: ChromeInsets, kit: &Kit) -> El {
         .w_full()
         .child(bar)
         .child(el().w_full().h(1.0).fill(kit.c.border_base))
+}
+
+fn page_controls(state: &State, document: &Document, kit: &Kit) -> El {
+    let count = document.pages.len();
+    row()
+        .key("page-controls")
+        .gap(6.0)
+        .items_center()
+        .child(
+            TextInput::new(&state.viewer.page_input)
+                .label(format!("Page number, 1 to {count}"))
+                .width(Some(48.0))
+                .on_edit(|state: &mut State| &mut state.viewer.page_input)
+                .on_submit(State::go_to_entered_page)
+                .on_focus_change(|state: &mut State, is_focused, tx| {
+                    if is_focused {
+                        // The click that gives the focus sets the caret after this event.
+                        tx.dispatch_action(SELECT_PAGE_NUMBER);
+                    } else {
+                        state.viewer.show_page_number();
+                    }
+                })
+                .build(kit)
+                .key(PAGE_KEY),
+        )
+        .child(
+            text(format!("of {count}"))
+                .key("page-count")
+                .font(kit.ty.ui)
+                .color(kit.c.text_muted),
+        )
+}
+
+fn zoom_controls(state: &State, document: &Document, kit: &Kit) -> El {
+    let step = |is_larger: bool, glyph: &'static Icon, label: &str, key: &str, shortcut: &str| {
+        IconButton::new(glyph)
+            .variant(IconButtonVariant::Ghost)
+            .control_size(ControlSize::Large)
+            .label(label)
+            .help(label)
+            .shortcut(shortcut)
+            .disabled(state.viewer.next_step(document, is_larger).is_none())
+            .on_press(move |state: &mut State, tx: &mut Tx| state.zoom_step(is_larger, tx))
+            .build(kit)
+            .key(key)
+    };
+    let scale = state.viewer.current_scale(document);
+    row()
+        .key("zoom-controls")
+        .items_center()
+        .child(step(false, &theme::MINUS, "Zoom out", ZOOM_OUT, "mod+-"))
+        .child(
+            Button::new(format!("{:.0}%", scale * 100.0))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Large)
+                .help("Fit to width")
+                .shortcut("mod+0")
+                .on_press(State::zoom_to_fit)
+                .build(kit)
+                // The button beside it must not move when the number gets longer.
+                .w(60.0)
+                .key(ZOOM_FIT),
+        )
+        .child(step(true, &theme::PLUS, "Zoom in", ZOOM_IN, "mod+plus"))
 }
 
 fn next_step(state: &State, document: &Document) -> &'static str {
@@ -348,14 +464,13 @@ fn open_button(label: &str, variant: ButtonVariant, kit: &Kit) -> El {
         .key("open")
 }
 
-fn pages(state: &State, document: &Document, page_width: f32, kit: &Kit) -> El {
-    let scale = page_width / document.width();
+fn pages(state: &State, document: &Document, scale: f32, kit: &Kit) -> El {
     let mut list = col()
         .key(format!("pages-{}", document.id))
         .w_full()
         .items_center()
-        .gap(20.0)
-        .py(MARGIN);
+        .gap(PAGE_GAP)
+        .padding(MARGIN);
     for (index, page) in document.pages.iter().enumerate() {
         list = list.child(page_view(state, document, index, page, scale, kit));
     }
@@ -364,7 +479,12 @@ fn pages(state: &State, document: &Document, page_width: f32, kit: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec::default())
+        .scroll_xy()
+        .on_scroll_offset_state(|state: &mut State, position, tx| state.scrolled(position, tx))
+        .on_magnify(|state: &mut State, event: MagnifyEvent, tx| {
+            state.magnify(event, tx);
+            true
+        })
         .child(list)
 }
 
