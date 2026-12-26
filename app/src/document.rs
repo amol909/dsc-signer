@@ -40,6 +40,8 @@ pub struct Page {
     /// The width of the picture that the app has, or makes now.
     pub picture_width: f32,
     pub status: PictureStatus,
+    /// The first picture takes so long that the window must tell the user.
+    pub is_slow: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,7 @@ impl Document {
                     picture: None,
                     picture_width: 0.0,
                     status: PictureStatus::Missing,
+                    is_slow: false,
                 })
                 .collect();
             Some((pdf, pages))

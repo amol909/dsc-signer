@@ -24,6 +24,8 @@ use crate::viewer::Viewer;
 
 /// The key of the PIN field.
 pub const PIN_KEY: &str = "pin";
+/// A shorter wait shows no message, because the message would only flash.
+const SLOW_PICTURE_TIME: Duration = Duration::from_millis(400);
 const NOTICE_TIME: Duration = Duration::from_secs(6);
 /// The smallest box, in points, that can hold a readable signature.
 pub const MIN_BOX: (f32, f32) = (72.0, 24.0);
@@ -47,6 +49,11 @@ pub enum Message {
         revision: u64,
         page: usize,
         picture: Option<Image>,
+    },
+    /// The time for a fast picture is over.
+    PictureWait {
+        revision: u64,
+        page: usize,
     },
     Signed(Result<Box<Document>, Failure>),
     /// The signature is correct, but the app cannot save the file.
@@ -188,6 +195,14 @@ impl State {
                 page,
                 picture,
             } => self.receive_picture(revision, page, picture),
+            Message::PictureWait { revision, page } => {
+                if let Some(document) = &mut self.document
+                    && document.revision == revision
+                {
+                    let page = &mut document.pages[page];
+                    page.is_slow = page.status == PictureStatus::Busy && page.picture.is_none();
+                }
+            }
             Message::Signed(result) => self.receive_signed(result, tx),
             Message::NotSaved { document, error } => {
                 if let Some(dialog) = &mut self.dialog {
@@ -359,6 +374,11 @@ impl State {
         let Some(document) = &mut self.document else {
             return;
         };
+        // The pages around the visible ones wait, so they do not make a busy computer slower.
+        let is_waiting = self.visible.iter().any(|index| {
+            let page = &document.pages[*index];
+            page.picture.is_none() && page.status != PictureStatus::Failed
+        });
         for index in 0..document.pages.len() {
             let near = index.saturating_sub(NEAR_PAGES)..=index + NEAR_PAGES;
             let is_near = self.visible.range(near).next().is_some();
@@ -372,13 +392,25 @@ impl State {
             match (is_near, page.status) {
                 // The old picture stays until the sharp one is ready.
                 (true, status)
-                    if status == PictureStatus::Missing
-                        || status == PictureStatus::Ready && !is_sharp =>
+                    if (status == PictureStatus::Missing
+                        || status == PictureStatus::Ready && !is_sharp)
+                        && (!is_waiting || self.visible.contains(&index)) =>
                 {
                     page.status = PictureStatus::Busy;
                     page.picture_width = width;
+                    let is_first = page.picture.is_none();
                     let job = document.picture_job(index, width);
                     let revision = document.revision;
+                    if is_first {
+                        let send = self.send.clone();
+                        thread::spawn(move || {
+                            thread::sleep(SLOW_PICTURE_TIME);
+                            send(Message::PictureWait {
+                                revision,
+                                page: index,
+                            });
+                        });
+                    }
                     let send = self.send.clone();
                     thread::spawn(move || {
                         send(Message::Picture {
@@ -395,6 +427,15 @@ impl State {
                 _ => {}
             }
         }
+    }
+
+    /// True when the user waits for a visible page.
+    pub fn is_loading_page(&self) -> bool {
+        self.document.as_ref().is_some_and(|document| {
+            self.visible
+                .iter()
+                .any(|index| document.pages[*index].is_slow)
+        })
     }
 
     fn needs_large_picture(&self, index: usize) -> bool {
@@ -418,6 +459,7 @@ impl State {
             None => PictureStatus::Failed,
         };
         page.picture = picture;
+        page.is_slow = false;
         // The user can scroll away before the picture is ready.
         self.update_pictures();
     }

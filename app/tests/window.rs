@@ -803,6 +803,35 @@ fn a_large_page_gets_a_sharp_picture() {
     assert!(page.picture.is_none());
 }
 
+#[test]
+fn a_slow_page_shows_a_message() {
+    let mut desk = Desk::new();
+    desk.open("twelve-pages.pdf");
+    desk.wait_until("picture", |state| {
+        state.document.as_ref().unwrap().pages[11].status == PictureStatus::Ready
+    });
+    desk.assert_hides("Loading the page");
+    desk.go_to_page("5");
+    let status = |desk: &Desk, page: usize| {
+        desk.window.state.document.as_ref().unwrap().pages[page - 1].status
+    };
+    // The test holds the messages, so the picture of page 5 does not come yet.
+    assert_eq!(status(&desk, 5), PictureStatus::Busy);
+    // A page near it does not take time from it.
+    assert_ne!(status(&desk, 4), PictureStatus::Busy);
+    let revision = desk.window.state.document.as_ref().unwrap().revision;
+    desk.receive(Message::PictureWait { revision, page: 4 });
+    desk.assert_shows("Loading the page");
+    desk.wait_until("picture", |state| {
+        state.document.as_ref().unwrap().pages[4].picture.is_some()
+    });
+    desk.settle();
+    desk.assert_hides("Loading the page");
+    desk.wait_until("near picture", |state| {
+        state.document.as_ref().unwrap().pages[3].picture.is_some()
+    });
+}
+
 /// Saves pictures of the main steps in `.dev/pictures`, so a person can examine the design.
 #[test]
 #[ignore = "needs a graphics processor"]
@@ -815,7 +844,7 @@ fn pictures() {
                 dark,
                 ..Default::default()
             };
-            let app = App::new(spec).init(move || state);
+            let app = App::new(spec).keymap(keymap()).init(move || state);
             Window::Drawn(Box::new(app.headless_stepper(config).unwrap()))
         });
         desk.search();
@@ -832,6 +861,15 @@ fn pictures() {
         });
         desk.save_picture(&format!("{theme}-2-zoom.png"));
         desk.click("zoom-fit");
+        desk.open("twelve-pages.pdf");
+        desk.go_to_page("5");
+        let revision = desk.window.state.document.as_ref().unwrap().revision;
+        for page in 3..6 {
+            desk.receive(Message::PictureWait { revision, page });
+        }
+        desk.save_picture(&format!("{theme}-2-loading.png"));
+        desk.open("two-fields.pdf");
+        desk.wait_for_picture();
         desk.connect("ravi");
         desk.connect("old");
         desk.click("field-0");

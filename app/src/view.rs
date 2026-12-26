@@ -91,6 +91,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         );
     }
     panel = panel.child(content);
+    if state.is_loading_page() {
+        panel = panel.child(loading_page(&kit));
+    }
     if state.is_drop_over {
         panel = panel.child(
             el().key("drop-over")
@@ -493,6 +496,32 @@ fn place(document: &Document, field: &SignatureField) -> Option<(usize, [f32; 4]
     let index = field.page?.checked_sub(1)? as usize;
     let place = document.pages.get(index)?.from_pdf(field.rect);
     (place[2] >= 1.0 && place[3] >= 1.0).then_some((index, place))
+}
+
+/// It is in the window and not on the page, because a page can be larger than the window.
+fn loading_page(kit: &Kit) -> El {
+    let message = kit.elevate(
+        row()
+            .h(36.0)
+            .px(14.0)
+            .gap(10.0)
+            .items_center()
+            .radius(18.0)
+            .fill(kit.c.layer_01),
+        &kit.elevation.floating,
+    );
+    row()
+        .key("loading-page")
+        .pin(Some(0.0), None, Some(0.0), Some(20.0))
+        .justify_center()
+        .inert()
+        .child(
+            message.child(Spinner::new().size(16.0).build(kit)).child(
+                text("Loading the page…")
+                    .font(kit.ty.ui)
+                    .color(kit.c.text_base),
+            ),
+        )
 }
 
 fn page_view(
