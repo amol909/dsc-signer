@@ -1,10 +1,36 @@
-# dsc-signer
+# DSC Signer
 
-Sign PDF files with an Indian DSC token. Connect the token, select the field, enter the PIN.
+A small, fast, free app that signs PDFs with an Indian DSC token. Open the PDF, click the field, enter your PIN. Done.
 
-The project has a desktop app (`app/`), a command-line tool and a shared library (`src/`).
+![DSC Signer with a PDF open and a popover to select who signs](docs/screenshot.png)
+
+## Why
+
+Signing a PDF with a DSC should take seconds. It should not need a heavy PDF suite, a background service or an account. DSC Signer does this one job and stays out of your way.
+
+- **Fast**: The window is ready in about 0.7 seconds on an M2 Mac. It is a native Rust app, not a browser in a window.
+- **Small**: One app of about 49 MB, with nothing else to install except the driver of your token.
+- **No bloat**: No account, no ads, no tracking, no background service.
+- **Private**: Your PDF and your PIN stay on your computer. The app signs without an internet connection.
+- **Made for more than one signer**: Swap tokens and the next person signs immediately, without a restart.
+- **Safe with your files**: It never changes the original PDF. It checks each signature before it saves the signed copy.
+- **Careful with your PIN**: It sends the PIN to the token one time for each signature, and warns you before the last try that can lock the token.
+
+## Get it
+
+There are no downloads yet, so you build the app yourself. You need a Mac, [Rust](https://rustup.rs) and the driver that came with your token.
+
+```bash
+git clone https://github.com/amol909/dsc-signer.git
+cd dsc-signer
+scripts/make-macos-app.sh
+```
+
+Then move `target/DSC Signer.app` to your Applications folder. The first build takes some minutes. Windows and Linux are not supported yet.
 
 ## Desktop app
+
+For development:
 
 ```bash
 scripts/make-macos-app.sh        # Makes "target/DSC Signer.app"
@@ -30,6 +56,8 @@ dsc-signer sign agreement.pdf --new-box 1,72,100,252,160
 `sign` never changes the source file. It saves a new file only after it checks the signature.
 
 ## Design
+
+The project has a desktop app (`app/`), a command-line tool and a shared library (`src/`).
 
 - **`token`**: Each driver call runs in a new process, with a time limit. There is no old state after a token change, and drivers cannot disturb each other. The PIN goes to the process through stdin.
 - **`pdf`**: Fills an existing field or adds a new one, always as an incremental update. It obeys certification and field locks.
