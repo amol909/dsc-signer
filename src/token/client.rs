@@ -77,6 +77,11 @@ impl TokenClient {
             Response::Tokens(mut tokens) => {
                 for token in &mut tokens {
                     token.driver = driver.to_path_buf();
+                    // A driver can give them in a different sequence each time. The same token
+                    // must always look the same.
+                    token
+                        .certificates
+                        .sort_by(|a, b| (&a.der, &a.key_id).cmp(&(&b.der, &b.key_id)));
                 }
                 Ok(tokens)
             }
@@ -197,5 +202,22 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let scan = client(folder.path(), "echo vendor debug; echo '{\"tokens\":[]}'").scan();
         assert!(scan.failures.is_empty() && scan.tokens.is_empty());
+    }
+
+    #[test]
+    fn two_drivers_can_list_the_certificates_of_one_token_in_a_different_sequence() {
+        let folder = tempfile::tempdir().unwrap();
+        // The worker gets the driver as its second argument.
+        let script = r#"
+            one='{"key_id":[1],"der":[1]}'
+            two='{"key_id":[2],"der":[2]}'
+            if [ "$2" = first ]; then list="$one,$two"; else list="$two,$one"; fi
+            echo '{"tokens":[{"label":"","manufacturer":"","serial":"1","pin_state":"ok",'"\"certificates\":[$list]}]}"
+        "#;
+        let mut client = client(folder.path(), script);
+        client.drivers = vec!["first".into(), "second".into()];
+        let scan = client.scan();
+        assert!(scan.failures.is_empty(), "{:?}", scan.failures);
+        assert_eq!(scan.tokens.len(), 1);
     }
 }
