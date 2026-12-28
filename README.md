@@ -9,7 +9,7 @@ A small, fast, free app that signs PDFs with an Indian DSC token. Open the PDF, 
 Signing a PDF with a DSC should take seconds. It should not need a heavy PDF suite, a background service or an account. DSC Signer does this one job and stays out of your way.
 
 - **Fast**: The window is ready in about 0.7 seconds on an M2 Mac. It is a native Rust app, not a browser in a window.
-- **Small**: One app of about 49 MB, with nothing else to install except the driver of your token.
+- **Small**: One app of about 52 MB, with nothing else to install except the driver of your token.
 - **No bloat**: No account, no ads, no tracking, no background service.
 - **Private**: Your PDF and your PIN stay on your computer. The app signs without an internet connection. Only the optional long-term validation goes online.
 - **Made for more than one signer**: Swap tokens and the next person signs immediately, without a restart.
