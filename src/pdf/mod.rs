@@ -1,6 +1,7 @@
 //! PDF signature fields: find them, check permissions, and sign them.
 
 mod appearance;
+mod dss;
 pub mod fields;
 mod permissions;
 mod safe_object;

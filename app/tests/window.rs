@@ -1,8 +1,10 @@
 //! Operates the window with simulated tokens. Run `scripts/setup-test-tokens.sh` first.
 
+use std::io::{BufRead, BufReader};
 use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -110,7 +112,11 @@ impl Desk {
 
     /// Puts the token in a port and lets the app search one time.
     fn connect(&mut self, token: &str) {
-        let source = std::fs::read_dir(project(".dev/test-tokens/tokens").join(token))
+        self.connect_from(&project(".dev/test-tokens/tokens").join(token), token);
+    }
+
+    fn connect_from(&mut self, folder: &Path, token: &str) {
+        let source = std::fs::read_dir(folder)
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .find(|path| path.is_dir())
@@ -544,6 +550,48 @@ fn the_user_can_discard_a_signed_pdf() {
 }
 
 #[test]
+fn the_user_adds_long_term_validation() {
+    let authority = tempfile::tempdir().unwrap();
+    let mut server = Command::new("python3")
+        .arg(project("scripts/test_ca.py"))
+        .arg(authority.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut output = BufReader::new(server.stdout.take().unwrap());
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+
+    let mut desk = Desk::new();
+    desk.open("two-fields.pdf");
+    desk.connect_from(&authority.path().join("tokens/revoked"), "revoked");
+    desk.click("field-0");
+    desk.click("ltv");
+    // The focus goes back to the PIN.
+    desk.enter(PIN);
+    desk.sign_and_wait();
+    let error = desk.dialog_error().unwrap_or_default();
+    assert!(error.contains("revoked the certificate"), "{error}");
+    desk.remove("revoked");
+
+    desk.connect_from(&authority.path().join("tokens/online"), "online");
+    desk.enter(PIN);
+    desk.sign_and_wait();
+    desk.assert_shows("two-fields-signed.pdf, with long-term validation data");
+
+    // The choice stays for the next signature. Without a server the user still can sign.
+    server.kill().unwrap();
+    server.wait().unwrap();
+    desk.click("field-1");
+    desk.enter(PIN);
+    desk.sign_and_wait();
+    desk.assert_shows("two-fields-signed-2.pdf, without long-term validation data");
+    assert_eq!(desk.signed_fields("two-fields-signed-2.pdf").len(), 2);
+}
+
+#[test]
 fn an_expired_certificate_cannot_sign() {
     let mut desk = Desk::new();
     desk.open("two-fields.pdf");
@@ -882,6 +930,7 @@ fn pictures() {
         desk.click("field-0");
         desk.remove("ravi");
         desk.remove("old");
+        desk.click("ltv");
         desk.enter("999999");
         desk.sign_and_wait();
         desk.save_picture(&format!("{theme}-4-wrong-pin.png"));

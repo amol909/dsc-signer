@@ -80,6 +80,16 @@ impl Certificate {
         !self.is_ca && self.permits_signing
     }
 
+    /// True for a root certificate.
+    pub fn is_self_issued(&self) -> bool {
+        self.subject_der == self.issuer_der
+    }
+
+    /// Compares only the names. The signature of `other` can still be from a different key.
+    pub fn is_issuer_of(&self, other: &Certificate) -> bool {
+        self.subject_der == other.issuer_der
+    }
+
     pub fn is_valid_at(&self, time: DateTime<Utc>) -> bool {
         self.valid_from <= time && time <= self.valid_until
     }
@@ -88,7 +98,7 @@ impl Certificate {
     pub fn chain(&self, others: &[Certificate]) -> Vec<Certificate> {
         let mut chain = vec![self.clone()];
         while let Some(issuer) = others.iter().find(|candidate| {
-            candidate.subject_der == chain[chain.len() - 1].issuer_der
+            candidate.is_issuer_of(&chain[chain.len() - 1])
                 && chain.iter().all(|known| known.der != candidate.der)
         }) {
             chain.push(issuer.clone());

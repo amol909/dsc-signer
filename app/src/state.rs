@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use dsc_signer::ltv::{self, LtvError};
 use dsc_signer::output;
 use dsc_signer::pdf::sign::Target;
 use dsc_signer::signer::{Signer, signers};
@@ -55,6 +56,8 @@ pub enum Message {
         revision: u64,
         page: usize,
     },
+    /// The app signs without long-term validation data, for this reason.
+    LtvMissing(String),
     Signed(Result<Box<Document>, Failure>),
     /// The signature is correct, but the app cannot save the file.
     NotSaved {
@@ -144,6 +147,10 @@ pub struct State {
     pub open_error: Option<String>,
     pub dialog: Option<SignDialog>,
     pub pin: SecretInput,
+    /// The user wants long-term validation data in each signature.
+    pub has_ltv: bool,
+    /// Why the last signature has no such data.
+    ltv_problem: Option<String>,
     pub notices: Vec<Notice>,
     /// The user can draw a new signature box.
     pub is_drawing: bool,
@@ -168,6 +175,8 @@ impl State {
             open_error: None,
             dialog: None,
             pin: SecretInput::empty(),
+            has_ltv: false,
+            ltv_problem: None,
             notices: Vec::new(),
             is_drawing: false,
             drawn: None,
@@ -203,6 +212,7 @@ impl State {
                     page.is_slow = page.status == PictureStatus::Busy && page.picture.is_none();
                 }
             }
+            Message::LtvMissing(reason) => self.ltv_problem = Some(reason),
             Message::Signed(result) => self.receive_signed(result, tx),
             Message::NotSaved { document, error } => {
                 if let Some(dialog) = &mut self.dialog {
@@ -548,6 +558,11 @@ impl State {
         }
     }
 
+    pub fn toggle_ltv(&mut self, tx: &mut Tx) {
+        self.has_ltv = !self.has_ltv;
+        tx.focus(PIN_KEY, false);
+    }
+
     fn clear_pin_entry(&mut self, tx: &mut Tx) {
         tx.focus(PIN_KEY, false);
         self.pin.clear();
@@ -604,13 +619,24 @@ impl State {
         dialog.signing = true;
         dialog.error = None;
         dialog.final_try = false;
+        self.ltv_problem = None;
 
+        let has_ltv = self.has_ltv;
         let target = dialog.target.clone();
         let content = document.content.clone();
         let path = document.path.clone();
         let access = self.access.clone();
         let send = self.send.clone();
         thread::spawn(move || {
+            // This can take some seconds, so it must not hold the lock of the driver.
+            let ltv = match has_ltv.then(|| ltv::collect(&signer.chain)).transpose() {
+                Ok(ltv) => ltv,
+                Err(LtvError::Unavailable(reason)) => {
+                    send(Message::LtvMissing(reason));
+                    None
+                }
+                Err(error) => return send(Message::Signed(Err(error.to_string().into()))),
+            };
             let result = {
                 let _guard = access.lock(&signer.driver);
                 sign_pdf(
@@ -620,6 +646,7 @@ impl State {
                     &signer,
                     &pin,
                     allow_final_try,
+                    ltv.as_ref(),
                 )
             };
             let result = result
@@ -672,12 +699,13 @@ impl State {
         self.is_drawing = false;
         self.close_dialog();
         self.update_pictures();
-        self.notify(
-            "PDF signed".into(),
-            format!("Saved as {}", file_name(&path)),
-            Some(path),
-            tx,
-        );
+        let saved = format!("Saved as {}", file_name(&path));
+        let description = match self.ltv_problem.take() {
+            Some(reason) => format!("{saved}, without long-term validation data. {reason}"),
+            None if self.has_ltv => format!("{saved}, with long-term validation data"),
+            None => saved,
+        };
+        self.notify("PDF signed".into(), description, Some(path), tx);
     }
 
     // Notices

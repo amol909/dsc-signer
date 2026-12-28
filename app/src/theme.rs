@@ -1,7 +1,7 @@
 //! The colors, type and icons of the window.
 
 use rune::{Color, El, Icon, Shadow, TextStyle, row, text};
-use rune_kit_core::Kit;
+use rune_kit_core::{CheckboxColors, Kit};
 
 /// The icons share one 16-point grid and one line width.
 macro_rules! icons {
@@ -141,6 +141,13 @@ pub fn kit(dark: bool) -> Kit {
     kit.radius.md = 7.0;
     kit.radius.lg = 9.0;
     kit.radius.xl = 12.0;
+    kit.metrics.checkbox = Some(CheckboxColors {
+        fill: accent(),
+        border: accent(),
+        mark: Color::WHITE,
+        unchecked_border: Some(kit.c.border_strong),
+        ..CheckboxColors::kit(&kit)
+    });
     kit
 }
 

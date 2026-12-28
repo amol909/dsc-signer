@@ -4,6 +4,7 @@ use chrono::Local;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::ltv::ValidationData;
 use crate::pdf::PdfError;
 use crate::pdf::sign::{Target, prepare};
 use crate::signer::Signer;
@@ -25,6 +26,7 @@ pub enum SignError {
 }
 
 /// Signs `pdf` in memory. A PDF problem stops the procedure before the token gets the PIN.
+/// `ltv` comes from [`crate::ltv::collect`], if the user wants long-term validation.
 pub fn sign_pdf(
     client: &TokenClient,
     pdf: &[u8],
@@ -32,8 +34,9 @@ pub fn sign_pdf(
     signer: &Signer,
     pin: &Zeroizing<String>,
     allow_final_try: bool,
+    ltv: Option<&ValidationData>,
 ) -> Result<SignedPdf, SignError> {
-    let prepared = prepare(pdf, target, &signer.chain, Local::now())?;
+    let prepared = prepare(pdf, target, &signer.chain, Local::now(), ltv)?;
     let signature = client.sign(
         &signer.driver,
         SignRequest {

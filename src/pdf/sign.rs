@@ -16,8 +16,9 @@ use underskrift::{CryptoSigner, DigestAlgorithm, SignatureAlgorithm};
 
 use super::fields::{SignatureField, load, page_rotation, resolve_dict, signature_fields};
 use super::safe_object::make_safe;
-use super::{PdfError, appearance, permissions};
+use super::{PdfError, appearance, dss, permissions};
 use crate::certificate::{Certificate, KeyKind};
+use crate::ltv::ValidationData;
 
 /// `SignaturesExist` and `AppendOnly` (ISO 32000-1, table 219).
 const SIG_FLAGS: i64 = 3;
@@ -41,13 +42,16 @@ pub struct Prepared {
     pre_sign: CmsPreSignData,
 }
 
-/// `chain` starts with the certificate of the signer.
+/// `chain` starts with the certificate of the signer. `ltv` has the complete chain, if the
+/// signature must stay valid for a long time.
 pub fn prepare(
     pdf: &[u8],
     target: &Target,
     chain: &[Certificate],
     time: DateTime<Local>,
+    ltv: Option<&ValidationData>,
 ) -> Result<Prepared, PdfError> {
+    let chain = ltv.map_or(chain, |data| &data.chain);
     let document = load(pdf)?;
     let signer = ExternalSigner::new(chain)?;
     let mut update = Update::new(&document)?;
@@ -70,6 +74,9 @@ pub fn prepare(
     let stamp = appearance::stamp(placed.rect, rotation, &lines);
     update.fill_field(&placed, signature_id, stamp)?;
     update.set_form_flags()?;
+    if let Some(data) = ltv {
+        dss::add(&mut update, data)?;
+    }
 
     let meta = extract_metadata(&document).map_err(signing_error)?;
     let mut writer = IncrementalWriter::new(
@@ -172,8 +179,8 @@ struct PlacedField {
 }
 
 /// Collects the objects that the incremental update changes or adds.
-struct Update<'a> {
-    document: &'a Document,
+pub(super) struct Update<'a> {
+    pub(super) document: &'a Document,
     changed: Vec<(ObjectId, Object)>,
     next_number: u32,
 }
@@ -188,21 +195,21 @@ impl<'a> Update<'a> {
         })
     }
 
-    fn new_id(&mut self) -> ObjectId {
+    pub(super) fn new_id(&mut self) -> ObjectId {
         let id = (self.next_number, 0);
         self.next_number += 1;
         id
     }
 
     /// The current version of a dictionary, with the changes of this update.
-    fn dictionary(&self, id: ObjectId) -> Result<Dictionary, PdfError> {
+    pub(super) fn dictionary(&self, id: ObjectId) -> Result<Dictionary, PdfError> {
         match self.changed.iter().find(|(changed, _)| *changed == id) {
             Some((_, object)) => Ok(object.as_dict()?.clone()),
             None => Ok(self.document.get_dictionary(id)?.clone()),
         }
     }
 
-    fn set(&mut self, id: ObjectId, object: impl Into<Object>) {
+    pub(super) fn set(&mut self, id: ObjectId, object: impl Into<Object>) {
         let object = object.into();
         match self.changed.iter_mut().find(|(changed, _)| *changed == id) {
             Some((_, current)) => *current = object,
@@ -371,7 +378,7 @@ impl<'a> Update<'a> {
         Ok(())
     }
 
-    fn catalog_id(&self) -> Result<ObjectId, PdfError> {
+    pub(super) fn catalog_id(&self) -> Result<ObjectId, PdfError> {
         Ok(self.document.trailer.get(b"Root")?.as_reference()?)
     }
 }
@@ -482,7 +489,7 @@ mod tests {
         let (_, der) = der::pem::decode_vec(&pem).unwrap();
         let chain = [Certificate::parse(&der).unwrap()];
         let target = Target::Field("Buyer".into());
-        let prepared = prepare(&pdf, &target, &chain, Local::now()).unwrap();
+        let prepared = prepare(&pdf, &target, &chain, Local::now(), None).unwrap();
         let result = prepared.finish(&[0x55; 256]);
         assert!(matches!(result, Err(PdfError::CheckFailed(_))));
     }

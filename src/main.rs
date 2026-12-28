@@ -8,6 +8,7 @@ use chrono::Local;
 use clap::{Args, Parser, Subcommand};
 use zeroize::Zeroizing;
 
+use dsc_signer::ltv::{self, LtvError};
 use dsc_signer::output::save;
 use dsc_signer::pdf::fields;
 use dsc_signer::pdf::sign::{Target, prepare};
@@ -72,6 +73,9 @@ struct SignArgs {
     /// Try the PIN also when one more wrong PIN locks the token.
     #[arg(long)]
     allow_final_try: bool,
+    /// Add long-term validation data. This asks the CA through the internet.
+    #[arg(long)]
+    ltv: bool,
 }
 
 fn main() -> Result<()> {
@@ -221,9 +225,24 @@ fn sign(client: &TokenClient, args: SignArgs) -> Result<()> {
     }
 
     // Prepare before the PIN question, so a PDF problem never needs a PIN.
-    prepare(&pdf, &target, &signer.chain, Local::now())?;
+    prepare(&pdf, &target, &signer.chain, Local::now(), None)?;
+    let validation = match args.ltv.then(|| ltv::collect(&signer.chain)).transpose() {
+        Err(LtvError::Unavailable(reason)) => {
+            eprintln!("Warning: the signature will have no long-term validation data. {reason}");
+            None
+        }
+        other => other?,
+    };
     let pin = read_pin(&signer.certificate.name, args.pin_stdin)?;
-    let signed = sign_pdf(client, &pdf, &target, signer, &pin, args.allow_final_try)?;
+    let signed = sign_pdf(
+        client,
+        &pdf,
+        &target,
+        signer,
+        &pin,
+        args.allow_final_try,
+        validation.as_ref(),
+    )?;
     save(&args.pdf, &output, &signed.content)
         .with_context(|| format!("The app cannot save {}", output.display()))?;
     println!(

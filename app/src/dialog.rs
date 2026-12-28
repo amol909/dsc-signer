@@ -4,7 +4,8 @@ use dsc_signer::signer::Signer;
 use dsc_signer::token::types::PinState;
 use rune::{Color, Cursor, El, FileDialogOptions, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit_core::{
-    Button, ButtonVariant, Callout, ControlSize, Field, Kit, Placement, Popover, Spinner, TextInput,
+    Button, ButtonVariant, Callout, Checkbox, ControlSize, Field, Kit, Placement, Popover, Spinner,
+    TextInput,
 };
 
 use crate::state::{PIN_KEY, SignDialog, State, Unsaved, signer_id, validity};
@@ -139,6 +140,16 @@ fn body(state: &State, dialog: &SignDialog, kit: &Kit) -> El {
             .build(kit)
             // A new signer gets a new field, so the focus moves to it.
             .key(format!("pin-{}", selected.map_or(String::new(), |id| id.0))),
+    )
+    .child(
+        Checkbox::new(state.has_ltv)
+            .label("Add long-term validation (LTV)")
+            .description("Asks the CA online if your certificate is valid. Makes the file larger.")
+            .wrap()
+            .disabled(dialog.signing)
+            .on_toggle_tx(State::toggle_ltv)
+            .build(kit)
+            .key("ltv"),
     )
     .child(sign_button(state, dialog, kit))
 }

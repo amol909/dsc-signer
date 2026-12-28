@@ -11,7 +11,7 @@ Signing a PDF with a DSC should take seconds. It should not need a heavy PDF sui
 - **Fast**: The window is ready in about 0.7 seconds on an M2 Mac. It is a native Rust app, not a browser in a window.
 - **Small**: One app of about 49 MB, with nothing else to install except the driver of your token.
 - **No bloat**: No account, no ads, no tracking, no background service.
-- **Private**: Your PDF and your PIN stay on your computer. The app signs without an internet connection.
+- **Private**: Your PDF and your PIN stay on your computer. The app signs without an internet connection. Only the optional long-term validation goes online.
 - **Made for more than one signer**: Swap tokens and the next person signs immediately, without a restart.
 - **Safe with your files**: It never changes the original PDF. It checks each signature before it saves the signed copy.
 - **Careful with your PIN**: It sends the PIN to the token one time for each signature, and warns you before the last try that can lock the token.
@@ -55,12 +55,23 @@ dsc-signer sign agreement.pdf --new-box 1,72,100,252,160
 
 `sign` never changes the source file. It saves a new file only after it checks the signature.
 
+## Long-term validation (LTV)
+
+A PDF reader must know if a certificate was good at the time of the signature. With LTV, the PDF contains the proof, so a reader can check it later without the servers of the CA. To add it, select "Add long-term validation (LTV)" beside the PIN, or use `sign --ltv`. It is off when the app starts.
+
+- The app downloads the missing CA certificates and asks the CA if your certificate is revoked (OCSP, or a CRL if there is no OCSP answer). It sends the serial number of the certificate, never the PDF or the PIN.
+- If the certificate is revoked, the app does not sign.
+- If there is no usable answer in 20 seconds, the app signs without this data and tells you.
+- The data makes the file larger. Turn LTV off if a portal has a small size limit.
+- The PDF reader must still trust the CCA India root certificate.
+
 ## Design
 
 The project has a desktop app (`app/`), a command-line tool and a shared library (`src/`).
 
 - **`token`**: Each driver call runs in a new process, with a time limit. There is no old state after a token change, and drivers cannot disturb each other. The PIN goes to the process through stdin.
 - **`pdf`**: Fills an existing field or adds a new one, always as an incremental update. It obeys certification and field locks.
+- **`ltv`**: Collects the certificates and revocation answers for long-term validation. It goes in the Document Security Store (DSS) of the PDF, in the same update as the signature, so the signature protects it.
 - **`signer`**: Finds the certificates that can sign.
 - **`signing`**: The full procedure. The app and the command-line tool use the same one.
 - **`app`**: The window, made with [Rune](https://github.com/anomalyco/rune). Background threads send each result as a `Message`, and `State::receive` is the only place that applies it. `hayro` draws the pages. `viewer.rs` holds the zoom, the scroll position and the current page. `theme.rs` holds all colors, type and icons.
@@ -71,11 +82,12 @@ The app sends a PIN to a token one time for each signature. It never tries a PIN
 
 ## Test
 
-The tests use SoftHSM as simulated tokens. All test files stay in `.dev/`.
+The tests use SoftHSM as simulated tokens and `scripts/test_ca.py` as a local CA, which needs Python 3 and OpenSSL 3. All test files stay in `.dev/`.
 
 ```bash
 scripts/setup-test-tokens.sh          # One time
 cargo test --workspace
+cargo test --lib -- --ignored         # Asks the real CCA India servers
 cargo test -p dsc-signer-app -- --ignored  # Saves pictures of the window in .dev/pictures
 uv run scripts/check_signatures.py    # Checks the results with pyHanko
 ```
@@ -90,10 +102,11 @@ SOFTHSM2_CONF=<file> DSC_SIGNER_DRIVERS=.dev/test-tokens/driver cargo run -p dsc
 
 ## Limits
 
-- Signatures are PAdES B-B. They have no trusted timestamp and no revocation data.
+- Signatures are PAdES B-B, with revocation data if you select LTV. They have no trusted timestamp, so the signing time comes from the clock of your computer.
+- The CCA guidelines name an older place for revocation data, a signed attribute in the signature. The app uses the DSS of the PDF standard.
 - Encrypted PDFs and fields with mandatory seed values are refused.
 - Known driver locations are only for macOS. Use `--driver` on other systems.
-- The app does not check if a certificate is revoked.
+- Without LTV, the app does not check if a certificate is revoked.
 - Tested on macOS with a real DSC token. Other token models can behave differently. With no token connected, the ePass2003 driver (`libcastle`) needs about 3 seconds to answer, so its connect message can be slow. This driver and `libcryptoida_pkcs11_f2` can hang when they unload, so the worker process sends its answer and stops without an unload.
 - The macOS app has only a local signature. Other Macs show a warning until a release has an Apple Developer ID.
 - There is no build for Windows or Linux yet.
